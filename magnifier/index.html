@@ -39,7 +39,6 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   transition: opacity .3s ease-out; }
 .holding #over { opacity: 0; }
 .holding .choices { pointer-events: none; }
-#zooms button { min-height: 30px; padding: 6px 11px; font-variant-numeric: tabular-nums; }
 .seen #about { opacity: 0; }
 
 #stage { position: fixed; inset: 0; overflow: hidden; touch-action: none; background: var(--ground); }
@@ -52,8 +51,8 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #inner { position: absolute; left: 0; top: 0; will-change: transform; }
 #shine { position: absolute; inset: 0; pointer-events: none; display: none; }
 
-/* A wide lens: flat and plain. */
-#lens.wide, #lens.large { border-radius: 22px; border: 1px solid rgba(255,255,255,.55); box-shadow: 0 12px 30px rgba(0,0,0,.7); }
+/* A large lens: flat and plain. */
+#lens.large { border-radius: 22px; border: 1px solid rgba(255,255,255,.55); box-shadow: 0 12px 30px rgba(0,0,0,.7); }
 /* A window that stays put at the bottom, or at the top while the finger is low. */
 #lens.dock { border-radius: 0; box-shadow: 0 0 0 1px rgba(255,255,255,.28), 0 0 40px rgba(0,0,0,.8); transform-origin: 50% 50%; }
 
@@ -69,13 +68,8 @@ button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 <body class="moves">
 <div id="over">
   <div class="choices" id="choices" role="group" aria-label="How the magnifier looks">
-    <button type="button" id="choice-wide" data-mode="wide" aria-pressed="true">Wide lens</button>
+    <button type="button" id="choice-dock" data-mode="dock" aria-pressed="true">Bottom window</button>
     <button type="button" id="choice-large" data-mode="large" aria-pressed="false">Large lens</button>
-    <button type="button" id="choice-dock" data-mode="dock" aria-pressed="false">Bottom window</button>
-  </div>
-  <div class="choices" id="zooms" role="group" aria-label="How much it magnifies">
-    <button type="button" id="zoom-2" data-zoom="2" aria-pressed="false">2×</button>
-    <button type="button" id="zoom-25" data-zoom="2.5" aria-pressed="true">2.5×</button>
   </div>
   <p id="about"></p>
 </div>
@@ -205,22 +199,20 @@ const stage = document.getElementById('stage'), page = document.getElementById('
 const lens = document.getElementById('lens'), inner = document.getElementById('inner'), frame = document.getElementById('frame');
 const about = document.getElementById('about');
 const ABOUT = {
-  wide: 'Touch and hold the page, then slide. The lens follows above your finger.',
-  large: 'Touch and hold the page, then slide. A lens the shape of the bottom window follows above your finger.',
   dock: 'Touch and hold the page, then slide. The close view stays at the bottom.',
+  large: 'Touch and hold the page, then slide. A large lens follows above your finger.',
 };
 const HOLD = 280;          // milliseconds before a touch counts as a hold
 const SLOP = 10;           // a finger that moves this far first is swiping, not holding
-const STRENGTH = { wide: 2.5, large: 2, dock: 2.5 };   // what each choice opens with; the small switch changes it
-let zoom = 2.5;
-let mode = 'wide', side = '', box = { x: 0, y: 0, w: 0, h: 0 }, held = null, timer = 0, active = false;
+const zoom = 2;          // the strength that was picked
+let mode = 'dock', side = '', box = { x: 0, y: 0, w: 0, h: 0 }, held = null, timer = 0, active = false;
 
 page.innerHTML = pageMarkup();
 inner.innerHTML = pageMarkup();
 
 try {
-  mode = localStorage.getItem('magnifier-mode') || mode;
-  if (!ABOUT[mode]) mode = 'wide';
+  mode = localStorage.getItem('magnifier-choice') || mode;      // a new name, so that everyone begins at the bottom window
+  if (!ABOUT[mode]) mode = 'dock';
 } catch (e) {}
 
 function layout() {
@@ -234,15 +226,12 @@ function layout() {
 function choose() {
   for (const b of document.querySelectorAll('#choices button')) b.setAttribute('aria-pressed', b.dataset.mode === mode);
   about.textContent = ABOUT[mode];
-  zoom = STRENGTH[mode];
-  for (const b of document.querySelectorAll('#zooms button')) b.setAttribute('aria-pressed', Number(b.dataset.zoom) === zoom);
   document.body.classList.remove('seen');      // the help comes back for a choice not tried yet
   lens.className = mode;
-  try { localStorage.setItem('magnifier-mode', mode); } catch (e) {}
+  try { localStorage.setItem('magnifier-choice', mode); } catch (e) {}
   layout();
 }
 document.getElementById('choices').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.mode; choose(); } });
-document.getElementById('zooms').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { STRENGTH[mode] = Number(b.dataset.zoom); choose(); } });
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -264,18 +253,16 @@ function show(cx, cy, w, h, px, py, keepInside) {
 function update(x, y) {
   const sw = stage.clientWidth, sh = stage.clientHeight;
   const px = clamp(x - box.x, 0, box.w), py = clamp(y - box.y, 0, box.h);
-  if (mode === 'wide' || mode === 'large') {
-    // The large lens is as wide as the wide one and has the shape of the bottom window: the screen's width to 34% of its height.
-    const w = Math.min(sw - 16, 560), h = mode === 'large' ? Math.round(w * 0.34 * sh / sw) : Math.min(128, sh * 0.2);
-    // Above the finger. Where there is no room above, a hand would cover it below, so it waits at the bottom of the screen.
-    const above = y - h / 2 - 48, fits = above - h / 2 >= 4;
+  if (mode === 'large') {
+    // The shape of the bottom window: the screen's width to 34% of its height.
+    const w = Math.min(sw - 16, 560), h = Math.round(w * 0.34 * sh / sw), fw = w / zoom, fh = h / zoom;
+    // Just above its frame, which is around the finger. Where there is no room above, a hand would cover it below,
+    // so it waits at the bottom of the screen.
+    const above = y - fh / 2 - 12 - h / 2, fits = above - h / 2 >= 4;
     moved(fits ? 'above' : 'bottom');
     const at = show(fits ? clamp(x, w / 2 + 8, sw - w / 2 - 8) : sw / 2, fits ? above : sh - h / 2 - 12, w, h, px, py, true);
-    // Away from the finger, a frame on the page shows what the lens holds, as the window's does.
-    const fw = w / zoom, fh = h / zoom;
     frame.style.width = fw + 'px'; frame.style.height = fh + 'px';
     frame.style.transform = `translate(${box.x + at.px - fw / 2}px, ${box.y + at.py - fh / 2}px)`;
-    frame.classList.toggle('on', !fits);
   } else if (mode === 'dock') {
     const w = sw, h = Math.round(sh * 0.34), low = y > sh - h - 70;
     moved(low ? 'top' : 'bottom');
@@ -297,7 +284,7 @@ function begin() {
   document.body.classList.add('holding', 'seen');
   update(held.x, held.y);
   lens.classList.add('on');
-  if (mode === 'dock') frame.classList.add('on');
+  frame.classList.add('on');
 }
 function end() {
   clearTimeout(timer);
