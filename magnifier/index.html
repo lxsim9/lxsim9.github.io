@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Reading magnifier options</title>
+<meta name="robots" content="noindex">
+<style>
+/* Layout idea: a black reader that fills the screen, with one slim strip of choices above the page. */
+:root {
+  color-scheme: dark;
+  --ground: #000000;        /* the reader is black, as in the app */
+  --bar: #141416;           /* the strip of choices */
+  --chip: #232327;          /* an unchosen choice */
+  --text: #f2f2f4;
+  --quiet: #9a9aa2;
+  --blue: #2f6bff;          /* the app's main blue, for the chosen choice */
+  --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+  --lettering: "Chalkboard SE", "Comic Sans MS", sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--ground); color: var(--text); font-family: var(--ui);
+  display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+header { background: var(--bar); padding: 10px 16px 9px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+.choices { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.choices button {
+  font: 600 13px/1.15 var(--ui); color: var(--text); background: var(--chip); border: 0; border-radius: 10px;
+  padding: 9px 4px; min-height: 40px; cursor: pointer;
+}
+.choices button[aria-pressed="true"] { background: var(--blue); color: #fff; }
+button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.second { display: flex; align-items: center; gap: 12px; }
+#about { flex: 1; margin: 0; font-size: 13px; line-height: 1.3; color: var(--quiet); min-height: 34px; display: flex; align-items: center; }
+
+#stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; background: var(--ground); }
+#page { position: absolute; transform-origin: 0 0; will-change: transform; }
+#page svg, #inner svg { display: block; width: 100%; height: 100%; }
+
+#lens { position: absolute; left: 0; top: 0; overflow: hidden; background: var(--ground); pointer-events: none;
+  opacity: 0; transform-origin: 50% 100%; will-change: transform, opacity; }
+#lens.on { opacity: 1; }
+#inner { position: absolute; left: 0; top: 0; will-change: transform; }
+#shine { position: absolute; inset: 0; pointer-events: none; display: none; }
+
+/* A wide lens: flat and plain. */
+#lens.wide { border-radius: 22px; border: 1px solid rgba(255,255,255,.55); box-shadow: 0 12px 30px rgba(0,0,0,.7); }
+/* A window that stays put at the bottom, or at the top while the finger is low. */
+#lens.dock { border-radius: 0; box-shadow: 0 0 0 1px rgba(255,255,255,.28), 0 0 40px rgba(0,0,0,.8); transform-origin: 50% 50%; }
+
+#frame { position: absolute; left: 0; top: 0; border: 2px solid #fff; border-radius: 6px; pointer-events: none; opacity: 0;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.7), 0 0 0 2000px rgba(0,0,0,.28); }
+#frame.on { opacity: 1; }
+
+.moves #lens { transition: opacity .12s ease-out; }
+.moves #lens.glides { transition: opacity .12s ease-out, transform .17s ease-out; }
+@media (prefers-reduced-motion: reduce) { .moves #lens, .moves #lens.glides { transition: none; } }
+</style>
+</head>
+<body class="moves">
+<header>
+  <div class="choices" id="choices" role="group" aria-label="How the magnifier looks">
+    <button type="button" id="choice-wide" data-mode="wide" aria-pressed="true">Wide lens</button>
+    <button type="button" id="choice-dock" data-mode="dock" aria-pressed="false">Bottom window</button>
+  </div>
+  <div class="second">
+    <p id="about"></p>
+  </div>
+</header>
+<main id="stage" aria-label="A sample comic page. Touch and hold, then slide your finger.">
+  <div id="page"></div>
+  <div id="frame"></div>
+  <div id="lens"><div id="inner"></div><div id="shine"></div></div>
+</main>
+
+<script>
+// ---------- The sample page: drawn here, so no real comic is in this prototype. ----------
+const PAGE = { w: 800, h: 1230 };
+
+function lines(x, y, rows, size, anchor, fill) {
+  const step = Math.round(size * 1.18);
+  const first = y - (rows.length - 1) * step / 2 + size * 0.36;
+  return rows.map((row, i) =>
+    `<text x="${x}" y="${first + i * step}" font-size="${size}" text-anchor="${anchor}" fill="${fill || '#111'}">${row}</text>`).join('');
+}
+function balloon(cx, cy, rows, tail, size = 15, whisper = false) {
+  const longest = Math.max(...rows.map(r => r.length));
+  const rx = longest * size * 0.31 + 24, ry = rows.length * size * 0.59 + 15;
+  const dash = whisper ? ' stroke-dasharray="6 5"' : '';
+  let out = `<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="#fff" stroke="#111" stroke-width="2.6"${dash}/>`;
+  if (tail) {
+    const [tx, ty] = tail, side = tx < cx ? -1 : 1;
+    const bx = cx + side * rx * 0.35, by = cy + (ty > cy ? ry : -ry) * 0.8;
+    out += `<polygon points="${bx - 13},${by} ${bx + 13},${by} ${tx},${ty}" fill="#fff" stroke="#111" stroke-width="2.6" stroke-linejoin="round"/>`;
+    out += `<ellipse cx="${cx}" cy="${cy}" rx="${rx - 1.6}" ry="${ry - 1.6}" fill="#fff"/>`;
+  }
+  return out + lines(cx, cy, rows, size, 'middle');
+}
+function caption(x, y, rows, size = 14) {
+  const longest = Math.max(...rows.map(r => r.length));
+  const w = longest * size * 0.6 + 22, h = rows.length * size * 1.18 + 16;
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#ffe7a0" stroke="#111" stroke-width="2.2"/>` +
+    rows.map((row, i) => `<text x="${x + 11}" y="${y + 8 + size * 0.86 + i * size * 1.18}" font-size="${size}" fill="#111">${row}</text>`).join('');
+}
+function person(x, y, s, fill, bag) {
+  return `<g transform="translate(${x} ${y}) scale(${s})" fill="${fill}">
+    <circle cx="0" cy="-92" r="17"/><path d="M-22 -72 Q0 -84 22 -72 L28 -8 L16 -8 L14 62 L2 62 L0 4 L-2 62 L-14 62 L-16 -8 L-28 -8 Z"/>
+    ${bag ? '<rect x="14" y="-38" width="30" height="24" rx="3" fill="#c9563c" stroke="#111" stroke-width="2"/><path d="M-18 -70 L30 -36" stroke="#111" stroke-width="3" fill="none"/>' : ''}</g>`;
+}
+
+function pageMarkup() {
+  const frame = (x, y, w, h, fill) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}" stroke="#111" stroke-width="4"/>`;
+  const clip = (id, x, y, w, h) => `<clipPath id="${id}"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath>`;
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE.w} ${PAGE.h}" font-family="'Chalkboard SE','Comic Sans MS',sans-serif" font-weight="700">`;
+  s += `<defs>
+    <pattern id="dots" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="4.5" cy="4.5" r="1.7" fill="#000" opacity=".16"/></pattern>
+    <pattern id="dotsLight" width="9" height="9" patternUnits="userSpaceOnUse"><circle cx="4.5" cy="4.5" r="1.6" fill="#fff" opacity=".2"/></pattern>
+    ${clip('p1', 20, 20, 760, 330)}${clip('p2', 20, 364, 370, 400)}${clip('p3', 404, 364, 376, 192)}${clip('p4', 404, 570, 376, 194)}${clip('p5', 20, 778, 760, 432)}
+  </defs>`;
+  s += `<rect width="${PAGE.w}" height="${PAGE.h}" fill="#f3efe6"/>`;
+
+  // 1. The harbor at night.
+  s += `<g clip-path="url(#p1)">${frame(20, 20, 760, 330, '#18264d')}
+    <rect x="20" y="20" width="760" height="330" fill="url(#dotsLight)"/>
+    <circle cx="640" cy="96" r="44" fill="#f6edc4"/><circle cx="626" cy="86" r="8" fill="#e3d8a6"/><circle cx="655" cy="112" r="5" fill="#e3d8a6"/>
+    <rect x="20" y="258" width="760" height="92" fill="#0e1a36"/>
+    ${[0, 1, 2, 3, 4].map(i => `<path d="M${40 + i * 150} ${282 + (i % 2) * 22} q20 -8 40 0 t40 0 t40 0" stroke="#3d5a9c" stroke-width="3" fill="none"/>`).join('')}
+    <path d="M150 258 L168 110 L212 110 L230 258 Z" fill="#0a1022"/><rect x="160" y="84" width="60" height="28" fill="#0a1022"/>
+    <path d="M166 84 L190 58 L214 84 Z" fill="#0a1022"/><rect x="174" y="90" width="32" height="16" fill="#ffd95a"/>
+    <path d="M206 98 L520 40 L520 150 Z" fill="#ffd95a" opacity=".2"/>
+    <path d="M420 252 l92 0 l-16 22 l-60 0 Z" fill="#0a1022"/><path d="M462 252 l0 -44 l30 34 Z" fill="#d8dbe6"/>
+    ${[[90, 60], [300, 50], [370, 120], [470, 74], [730, 180], [560, 200], [80, 170]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2.4" fill="#fff"/>`).join('')}
+  </g>${frame(20, 20, 760, 330, 'none')}`;
+  s += caption(34, 34, ['THE LAST FERRY LEFT AT NINE.', 'MARA WAS NOT ON IT.']);
+  s += caption(446, 286, ['SHE HAD ONE DELIVERY LEFT, AND THE', 'ADDRESS WAS A LIGHTHOUSE.'], 13);
+
+  // 2. At the door.
+  s += `<g clip-path="url(#p2)">${frame(20, 364, 370, 400, '#d9772f')}
+    <rect x="20" y="364" width="370" height="400" fill="url(#dots)"/>
+    <rect x="236" y="470" width="132" height="294" fill="#3a1f12"/><rect x="250" y="488" width="104" height="120" fill="#5a3320"/>
+    <circle cx="258" cy="640" r="7" fill="#f1c24b"/>
+    <rect x="20" y="716" width="370" height="48" fill="#7c3d16"/>
+    ${person(130, 690, 1.25, '#1b1420', true)}
+  </g>${frame(20, 364, 370, 400, 'none')}`;
+  s += balloon(170, 424, ['HELLO? I HAVE A PARCEL', 'FOR THE KEEPER.'], [136, 560]);
+  s += balloon(262, 700, ['...NOBODY SAID IT WOULD', 'BE THIS DARK.'], [176, 640], 12, true);
+
+  // 3. The label, with small print.
+  s += `<g clip-path="url(#p3)">${frame(404, 364, 376, 192, '#2c3a2f')}
+    <rect x="404" y="364" width="376" height="192" fill="url(#dotsLight)"/>
+    <g transform="rotate(-5 592 470)"><rect x="452" y="398" width="280" height="134" fill="#e9d9b0" stroke="#111" stroke-width="3"/>
+      <path d="M452 464 L732 464 M592 398 L592 532" stroke="#b79a5a" stroke-width="7"/>
+      <rect x="474" y="412" width="174" height="76" fill="#fbf6e6" stroke="#111" stroke-width="1.6"/>
+      <text x="482" y="428" font-size="9.5" fill="#111">TO: THE KEEPER, NORTH LIGHT</text>
+      <text x="482" y="441" font-size="9.5" fill="#111">FRAGILE. DO NOT WIND.</text>
+      <text x="482" y="454" font-size="9.5" fill="#111">KEEP AWAY FROM SALT WATER.</text>
+      <text x="482" y="467" font-size="8" fill="#8a2a1c">POSTED FORTY YEARS AGO</text>
+      <text x="482" y="480" font-size="7" fill="#444">PARCEL 0417 OF 0417 · ROUTE 9</text>
+      <circle cx="694" cy="430" r="22" fill="none" stroke="#8a2a1c" stroke-width="2.4"/>
+      <text x="694" y="427" font-size="7" text-anchor="middle" fill="#8a2a1c">NORTH</text><text x="694" y="437" font-size="7" text-anchor="middle" fill="#8a2a1c">LIGHT</text></g>
+  </g>${frame(404, 364, 376, 192, 'none')}`;
+  s += caption(416, 516, ['THE LABEL WAS OLDER THAN SHE WAS.'], 12.5);
+
+  // 4. The stairs.
+  s += `<g clip-path="url(#p4)">${frame(404, 570, 376, 194, '#4b3a6b')}
+    <rect x="404" y="570" width="376" height="194" fill="url(#dots)"/>
+    ${[0, 1, 2, 3, 4, 5, 6].map(i => `<path d="M${430 + i * 26} ${756 - i * 24} l150 0 l0 -14 l-150 0 Z" fill="#2a2040" stroke="#111" stroke-width="2"/>`).join('')}
+    <text x="640" y="640" font-size="44" fill="#ffd95a" stroke="#111" stroke-width="2.4" transform="rotate(-9 640 640)">TIK TIK</text>
+    <text x="676" y="690" font-size="30" fill="#ffd95a" stroke="#111" stroke-width="2" transform="rotate(-9 676 690)">TIK</text>
+  </g>${frame(404, 570, 376, 194, 'none')}`;
+  s += balloon(500, 606, ['IS THAT... A CLOCK?'], [470, 690], 13);
+
+  // 5. The lamp room.
+  s += `<g clip-path="url(#p5)">${frame(20, 778, 760, 432, '#f0c84a')}
+    <path d="M400 960 L20 800 L20 1010 Z M400 960 L780 800 L780 1010 Z M400 960 L250 778 L550 778 Z" fill="#fff3bf"/>
+    <rect x="20" y="778" width="760" height="432" fill="url(#dots)"/>
+    <ellipse cx="400" cy="960" rx="74" ry="102" fill="#fffbe0" stroke="#111" stroke-width="4"/>
+    <ellipse cx="400" cy="960" rx="44" ry="70" fill="none" stroke="#c9a12e" stroke-width="3"/>
+    <rect x="352" y="1060" width="96" height="150" fill="#3b2a12" stroke="#111" stroke-width="3"/>
+    <rect x="20" y="1150" width="760" height="60" fill="#8a6a1c"/>
+    ${person(640, 1120, 1.5, '#241a10', false)}${person(170, 1132, 1.3, '#1b1420', true)}
+    <path d="M618 1004 q22 26 44 0" stroke="#e8e2d2" stroke-width="12" fill="none"/>
+  </g>${frame(20, 778, 760, 432, 'none')}`;
+  s += balloon(600, 838, ["YOU'RE LATE, COURIER.", 'FORTY YEARS LATE.'], [636, 968]);
+  s += balloon(178, 880, ['I ONLY STARTED', 'ON MONDAY.'], [172, 996]);
+  s += balloon(560, 1090, ['THEN SET IT DOWN GENTLY.', "THE LIGHT RUNS ON WHAT'S", 'INSIDE.'], [604, 1010], 13);
+  s += caption(34, 1166, ['NEXT: WHAT THE LIGHT RUNS ON'], 13);
+  return s + '</svg>';
+}
+
+// ---------- The magnifier. ----------
+const stage = document.getElementById('stage'), page = document.getElementById('page');
+const lens = document.getElementById('lens'), inner = document.getElementById('inner'), frame = document.getElementById('frame');
+const about = document.getElementById('about');
+const ABOUT = {
+  wide: 'Touch and hold. A wide lens follows above your finger. Near the top of the page it waits at the bottom of the screen.',
+  dock: 'Touch and hold. The close view stays at the bottom, and a frame shows where you are.',
+};
+const HOLD = 280;          // milliseconds before a touch counts as a hold
+const SLOP = 10;           // a finger that moves this far first is swiping, not holding
+const zoom = 2.5;        // the strength that was picked
+let mode = 'wide', side = '', box = { x: 0, y: 0, w: 0, h: 0 }, held = null, timer = 0, active = false;
+
+page.innerHTML = pageMarkup();
+inner.innerHTML = pageMarkup();
+
+try {
+  mode = localStorage.getItem('magnifier-mode') || mode;
+  if (!ABOUT[mode]) mode = 'wide';
+} catch (e) {}
+
+function layout() {
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const w = Math.min(sw, sh * PAGE.w / PAGE.h), h = w * PAGE.h / PAGE.w;
+  box = { x: (sw - w) / 2, y: (sh - h) / 2, w, h };
+  page.style.width = w + 'px'; page.style.height = h + 'px';
+  page.style.transform = `translate(${box.x}px, ${box.y}px)`;
+  inner.style.width = w * zoom + 'px'; inner.style.height = h * zoom + 'px';
+}
+function choose() {
+  for (const b of document.querySelectorAll('#choices button')) b.setAttribute('aria-pressed', b.dataset.mode === mode);
+  about.textContent = ABOUT[mode];
+  lens.className = mode;
+  try { localStorage.setItem('magnifier-mode', mode); } catch (e) {}
+  layout();
+}
+document.getElementById('choices').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { mode = b.dataset.mode; choose(); } });
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/// Puts the close view of the page point (px, py) in a lens of (w, h) whose middle is at (cx, cy) on the stage.
+/// `keepInside` stops the lens showing the black beyond the page's edges.
+function show(cx, cy, w, h, px, py, keepInside) {
+  if (keepInside) {
+    const halfW = w / zoom / 2, halfH = h / zoom / 2;
+    px = box.w > halfW * 2 ? clamp(px, halfW, box.w - halfW) : box.w / 2;
+    py = box.h > halfH * 2 ? clamp(py, halfH, box.h - halfH) : box.h / 2;
+  }
+  lens.style.width = w + 'px'; lens.style.height = h + 'px';
+  lens.style.transform = `translate(${cx - w / 2}px, ${cy - h / 2}px)`;
+  // The lens's border takes room inside it, so measure the room that is left.
+  inner.style.transform = `translate(${lens.clientWidth / 2 - px * zoom}px, ${lens.clientHeight / 2 - py * zoom}px)`;
+  return { px, py };
+}
+
+function update(x, y) {
+  const sw = stage.clientWidth, sh = stage.clientHeight;
+  const px = clamp(x - box.x, 0, box.w), py = clamp(y - box.y, 0, box.h);
+  if (mode === 'wide') {
+    const w = Math.min(sw - 16, 560), h = Math.min(128, sh * 0.2);
+    // Above the finger. Where there is no room above, a hand would cover it below, so it waits at the bottom of the screen.
+    const above = y - h / 2 - 48, fits = above - h / 2 >= 4;
+    moved(fits ? 'above' : 'bottom');
+    const at = show(fits ? clamp(x, w / 2 + 8, sw - w / 2 - 8) : sw / 2, fits ? above : sh - h / 2 - 12, w, h, px, py, true);
+    // Away from the finger, a frame on the page shows what the lens holds, as the window's does.
+    const fw = w / zoom, fh = h / zoom;
+    frame.style.width = fw + 'px'; frame.style.height = fh + 'px';
+    frame.style.transform = `translate(${box.x + at.px - fw / 2}px, ${box.y + at.py - fh / 2}px)`;
+    frame.classList.toggle('on', !fits);
+  } else if (mode === 'dock') {
+    const w = sw, h = Math.round(sh * 0.34), low = y > sh - h - 70;
+    moved(low ? 'top' : 'bottom');
+    const at = show(sw / 2, low ? h / 2 : sh - h / 2, w, h, px, py, true);
+    const fw = w / zoom, fh = h / zoom;
+    frame.style.width = fw + 'px'; frame.style.height = fh + 'px';
+    frame.style.transform = `translate(${box.x + at.px - fw / 2}px, ${box.y + at.py - fh / 2}px)`;
+  }
+}
+
+/// The lens glides when it changes sides, and otherwise keeps exactly to the finger.
+function moved(to) {
+  if (side && side !== to) { lens.classList.add('glides'); setTimeout(() => lens.classList.remove('glides'), 190); }
+  side = to;
+}
+
+function begin() {
+  active = true; side = '';
+  update(held.x, held.y);
+  lens.classList.add('on');
+  if (mode === 'dock') frame.classList.add('on');
+}
+function end() {
+  clearTimeout(timer);
+  lens.classList.remove('on'); frame.classList.remove('on');
+  active = false; held = null;
+}
+function point(e) { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+
+stage.addEventListener('pointerdown', e => {
+  if (held) return;
+  held = { id: e.pointerId, ...point(e) };
+  try { stage.setPointerCapture(e.pointerId); } catch (err) {}
+  timer = setTimeout(begin, HOLD);
+});
+stage.addEventListener('pointermove', e => {
+  if (!held || e.pointerId !== held.id) return;
+  const p = point(e);
+  if (!active) {
+    if (Math.hypot(p.x - held.x, p.y - held.y) > SLOP) end();      // in the app this would be a swipe to turn the page
+    return;
+  }
+  held.x = p.x; held.y = p.y;
+  update(p.x, p.y);
+});
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  stage.addEventListener(name, e => { if (held && e.pointerId === held.id) end(); });
+}
+for (const name of ['contextmenu', 'selectstart', 'dragstart']) document.addEventListener(name, e => e.preventDefault());
+stage.addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // no callout or text loupe of the system's own
+// A turned phone or a bar sliding away changes the room: fit the page again, and keep a hold that is under way.
+let room = '';
+addEventListener('resize', () => {
+  const now = stage.clientWidth + 'x' + stage.clientHeight;
+  if (now === room) return;
+  room = now;
+  layout();
+  if (active) update(held.x, held.y);
+});
+
+choose();
+</script>
+</body>
+</html>
